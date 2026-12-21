@@ -13,16 +13,21 @@ times a second without waiting for the assistant:
 
 - **Track a target.** The assistant points at something in the latest image
   (`target_x`, `target_y`). The bridge samples its colour and, each frame,
-  finds that colour and corrects toward it:
+  finds that colour and corrects toward it. The followed colour adapts a little
+  each frame to what actually matched, so glow, shading or anti-aliasing changes
+  do not lose the target, but it never moves further than twice `tolerance`
+  from the picked colour, so it cannot wander onto something else. Up/down
+  corrections are scaled by the view's height and left/right by its width, so
+  both axes turn at the same rate on a wide view:
   - `mode: "camera"` turns the camera with relative mouse motion to keep the
     target near the centre of the view.
   - `mode: "pointer"` moves the pointer onto the target, for 2D games and
     menus with moving items.
 - **Move while reacting.** `keys` holds movement keys (W, A, S, D, Space,
-  Shift, Ctrl) for the whole goal, for example to walk after a character while
+  Shift, Ctrl, or the movement keys of the game's profile) for the whole goal, for example to walk after a character while
   keeping it centred.
 - **Stop when blocked.** With `stop_when_still`, the goal ends when under 0.5%
-  of the view has changed over the last quarter second while keys are held,
+  of the view has changed in colour or brightness over the last quarter second while keys are held,
   which usually means the character is stuck against something. Counting
   changed pixels, not averaging them, keeps a small moving part of the view,
   such as ground passing underfoot, from looking still. Games with constant
@@ -70,9 +75,15 @@ The returned image is taken after the goal ends. The metadata gives:
 - `centre_crossings`: how often the target crossed the centre; many means
   overshoot.
 - `gain_hint`: `lower`, `raise` or nothing, from the two values above.
+- `final_gain` and `gain_changes`: with `auto_gain` (on by default) the goal
+  lowers `gain` by 30% after the target crosses the centre twice and raises it
+  by 25% when the target stays off-centre for 0.3 s without crossing, between
+  0.05 and 2. Start the next goal with `final_gain`.
+- `final_target_color`: the colour being followed when the goal ended.
 
 `gain` scales camera corrections. Game mouse sensitivity differs, so start
-with the default and follow `gain_hint`. In the live test, a game four times
+with the default; `auto_gain` adjusts it during the goal, or set
+`auto_gain: false` and follow `gain_hint` yourself. In the live test, a game four times
 as sensitive overshot at gain 0.3 (63 centre crossings, target out of view in
 9% of frames) and tracked smoothly at 0.08.
 

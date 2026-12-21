@@ -33,7 +33,8 @@ import game_input_gamepad
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent
 
-from game_input_view import capture_game_view, foreground_client_region, open_capture, validate_view_max_width
+from game_input_view import (capture_game_view, foreground_client_region, grab_frame, open_capture,
+                             validate_view_format, validate_view_max_width)
 from game_learning import LEARNING_POLICY, LearningStore, game_id as normalize_learning_game
 from game_learning_sync import configured_exchange
 
@@ -42,9 +43,14 @@ from game_input_controls import (
     MAX_HOLD_MS,
     MAX_SEQUENCE_MS,
     MOVEMENT_KEYS,
-    bounded_hold,
+    DOUBLE_CLICK_GAP_MS,
+    check_profile_keys,
     control_settings_for_window,
     game_profile_for_window,
+    resolve_step_for_profile,
+    sprint_key_for,
+    validate_chord,
+    validate_text,
     relative_mouse_mode_for_window,
     validate_duration_ms,
     validate_key,
@@ -462,6 +468,9 @@ def control_character(
         title = require_target(expected_window)
         profile_name, profile = game_profile_for_window(title)
         backend = profile["keyboard_backend"]
+        movement = normalized[:-1] if hold_key is not None else normalized
+        # The game's own sprint key may be held with movement even if not listed.
+        check_profile_keys([key for key in movement if key != sprint_key_for(profile)], profile_name, profile)
         pyautogui.failSafeCheck()
         attempted: list[str] = []
         try:
@@ -589,14 +598,15 @@ def execute_step(expected_window: str, step: dict, expected_hwnd: int) -> dict:
     hwnd, _ = foreground_client_region()
     if hwnd != expected_hwnd:
         raise ValueError("The foreground game window changed; no further action was sent.")
-    if step["sprint"] and profile_name == "pointer_mode":
-        raise ValueError("Pointer Mode does not use Camera Mode's Ctrl+W sprint. Use sprint=false.")
+    step = resolve_step_for_profile(step, profile_name, profile)
     preflight_targets(expected_window, step, expected_hwnd)
     pyautogui.failSafeCheck()
-    if step["slot"] is not None:
-        tap_key(expected_window, str(step["slot"]), 140)
+    if step["slot_key"] is not None:
+        tap_key(expected_window, step["slot_key"], 140)
     if step["tap"] is not None:
         tap_key(expected_window, step["tap"], step["tap_ms"])
+    if step["tap_keys"] is not None:
+        tap_chord(expected_window, step["tap_keys"], step["tap_ms"])
     x, y = step["dx"], step["dy"]
     turn = None
     if step["turn_first"] and step["keys"] and (x or y):
@@ -616,12 +626,15 @@ def execute_step(expected_window: str, step: dict, expected_hwnd: int) -> dict:
         pyautogui.failSafeCheck()
         if step["pointer_x"] is not None:
             pointer_coordinates(expected_window, step, expected_hwnd)
-        held_buttons.add(mouse_button)
-        try:
-            pyautogui.mouseDown(button=mouse_button)
-            send_relative_mouse(expected_window, 0, 0, step["click_ms"], wait_when_still=True)
-        finally:
-            release_button(mouse_button)
+        for click in range(step["clicks"]):
+            if click:
+                wait_for_game(expected_window, DOUBLE_CLICK_GAP_MS)
+            held_buttons.add(mouse_button)
+            try:
+                pyautogui.mouseDown(button=mouse_button)
+                send_relative_mouse(expected_window, 0, 0, step["click_ms"], wait_when_still=True)
+            finally:
+                release_button(mouse_button)
     if step["scroll"] is not None:
         scroll_wheel(expected_window, step["scroll"], expected_hwnd)
     action_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -630,20 +643,57 @@ def execute_step(expected_window: str, step: dict, expected_hwnd: int) -> dict:
         wait_for_game(expected_window, render_wait)
     return {"window": title, "action_completed": True, "action": action, "turn": turn,
             "profile": profile_name, "keyboard_backend": profile["keyboard_backend"],
-            "button": mouse_button, "slot": step["slot"], "tap": step["tap"],
+            "button": mouse_button, "clicks": step["clicks"] if mouse_button and not drag else None,
+            "slot": step["slot"], "slot_key": step["slot_key"], "tap": step["tap"],
+            "tap_keys": step["tap_keys"], "sprint_key": sprint_key_for(profile) if step["sprint"] else None,
             "drag": drag, "scroll": step["scroll"],
             "pointer": {"x": step["pointer_x"], "y": step["pointer_y"]} if step["pointer_x"] is not None else None,
             "action_ms": action_ms, "render_wait_ms": render_wait,
             "step_elapsed_ms": round((time.perf_counter() - started) * 1000, 1)}
 
 
+def grab_before_view(hwnd: int):
+    """A small copy of the view before an action, to report what changed after it.
+
+    Best effort: a failed grab only means no change report; it never blocks input."""
+    try:
+        current_hwnd, region = foreground_client_region()
+        if current_hwnd != hwnd:
+            return None
+        return game_reflex.reduce_frame(grab_frame(region))
+    except Exception:
+        return None
+
+
+def describe_change(before, after_frame) -> dict:
+    """Compare the reduced views before and after an action."""
+    after = game_reflex.reduce_frame(after_frame)
+    if before is None or before.size != after.size:
+        return {"compared": False}
+    change = game_reflex.view_change(before, after)
+    still = change["changed_percent"] < game_reflex.STILL_CHANGED_PERCENT
+    return dict(change, compared=True, looks_unchanged=still,
+                note="Pixels changed; this does not say why. Animated scenes always change a little.")
+
+
 def capture_result(expected_window: str, hwnd: int, metadata: dict, started: float,
-                   *, failed: bool = False, max_width: int | None = None) -> CallToolResult:
+                   *, failed: bool = False, max_width: int | None = None,
+                   before=None, view_format: str | None = None) -> CallToolResult:
     global last_view
     capture_started = time.perf_counter()
+    change: dict = {}
+
+    def compare(frame) -> None:
+        if before is not None:
+            try:
+                change.update(describe_change(before, frame))
+            except Exception as error:
+                change.update(compared=False, error=str(error))
     try:
         frame, view = capture_game_view(hwnd, lambda: require_target(expected_window),
-                                        max_width=validate_view_max_width(max_width))
+                                        max_width=validate_view_max_width(max_width),
+                                        image_format=validate_view_format(view_format),
+                                        on_frame=compare)
         current_hwnd, region = foreground_client_region()
         if current_hwnd != hwnd or region["width"] != view["source_width"] or region["height"] != view["source_height"]:
             raise ValueError("The game window changed after capture.")
@@ -655,6 +705,13 @@ def capture_result(expected_window: str, hwnd: int, metadata: dict, started: flo
                         elapsed_ms=round((time.perf_counter() - started) * 1000, 1))
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(metadata))],
                               structuredContent=metadata, isError=True)
+    if change.get("changed_box"):
+        left, top, right, bottom = change["changed_box"]
+        change["changed_box"] = [round(left * view["image_width"]), round(top * view["image_height"]),
+                                 round(right * view["image_width"]), round(bottom * view["image_height"])]
+        change["box_format"] = "left, top, right, bottom in this image's pixels"
+    if change:
+        metadata["view_change"] = change
     metadata.update(screenshot_available=True,
                     capture_and_encode_ms=round((time.perf_counter() - capture_started) * 1000, 1),
                     elapsed_ms=round((time.perf_counter() - started) * 1000, 1), **view)
@@ -664,37 +721,45 @@ def capture_result(expected_window: str, hwnd: int, metadata: dict, started: flo
 
 @mcp.tool()
 def play_step(
-    expected_window: str, keys: list[str], dx: int = 0, dy: int = 0,
+    expected_window: str, keys: list[str] | None = None, dx: int = 0, dy: int = 0,
     duration_ms: int = 160, sprint: bool = False,
-    button: str | None = None, click_ms: int = 140, slot: int | None = None,
+    button: str | None = None, click_ms: int = 140, clicks: int = 1, slot: int | None = None,
     settle_ms: int = 200, turn_first: bool = False, turn_ms: int = 140,
-    tap: str | None = None, tap_ms: int = 140,
+    tap: str | None = None, tap_keys: list[str] | None = None, tap_ms: int = 140,
     pointer_x: int | None = None, pointer_y: int | None = None,
     view_width: int | None = None, view_height: int | None = None,
     scroll: int | None = None, drag_to_x: int | None = None, drag_to_y: int | None = None,
     drag_ms: int = 300, view_max_width: int | None = None,
+    view_format: Literal["jpeg", "png", "webp"] | None = None,
 ) -> CallToolResult:
     """Perform a short game action and return a fresh game image.
 
-    Optional tap sends one game key. Optional pointer_x/y aim using pixel coordinates
+    keys (optional) holds movement keys. Optional tap sends one game key;
+    tap_keys presses a combination such as ["shift", "tab"] (held in order,
+    released in reverse). clicks=2 double-clicks the button. sprint uses the
+    game profile's sprint key. Optional pointer_x/y aim using pixel coordinates
     and view_width/height from the latest bridge image (not a native screenshot).
     drag_to_x/y hold the button (default left) from pointer_x/y to that point over
     drag_ms. scroll sends wheel clicks (positive up) while the pointer is over the game.
-    Order: slot, key tap, movement, pointer aim, click or drag, scroll, game image.
-    view_max_width (320-1280) returns a smaller image, which is quicker to read.
-    Use sprint=false for Pointer Mode; its automatic run setting already controls speed.
-    Observe each result; input delivery does not prove the game action succeeded.
+    Order: slot, key tap, key combination, movement, pointer aim, click or drag,
+    scroll, game image. view_max_width (320-1280) returns a smaller image, which
+    is quicker to read; view_format png or webp keeps small text sharper than jpeg.
+    view_change compares the view before and after: looks_unchanged=true suggests
+    the action had no visible effect. Input delivery alone does not prove success.
     """
     options = dict(locals())
     options.pop("expected_window")
     max_width = validate_view_max_width(options.pop("view_max_width"))
+    view_format = validate_view_format(options.pop("view_format"))
     step = validate_step_options(options)
     started = time.perf_counter()
     with input_lock:
         require_target(expected_window)
         hwnd, _ = foreground_client_region()
+        before = grab_before_view(hwnd)
         metadata = execute_step(expected_window, step, hwnd)
-        return capture_result(expected_window, hwnd, metadata, started, max_width=max_width)
+        return capture_result(expected_window, hwnd, metadata, started, max_width=max_width,
+                              before=before, view_format=view_format)
 
 
 @mcp.tool()
@@ -704,7 +769,8 @@ def reflex_follow(
     view_width: int | None = None, view_height: int | None = None,
     mode: Literal["camera", "pointer"] = "camera", keys: list[str] | None = None,
     gain: float = 0.3, tolerance: int = 40, track_vertical: bool = True,
-    stop_when_still: bool = False, view_max_width: int | None = None,
+    stop_when_still: bool = False, auto_gain: bool = True, view_max_width: int | None = None,
+    view_format: Literal["jpeg", "png", "webp"] | None = None,
 ) -> CallToolResult:
     """React every frame (up to 60/s) for one short goal, then return a fresh image.
 
@@ -714,7 +780,9 @@ def reflex_follow(
     goal when the view stops changing (usually blocked). Stops after duration_ms
     (max 2000), when the target is lost, or at the camera limit. It does not
     recognise objects or plan routes. Not for online or competitive games.
-    Read final_offset to tune gain: slow to centre -> raise; overshoot -> lower.
+    auto_gain (on by default) lowers gain after overshoot and raises it when the
+    target lags, within the goal; final_gain is a good start for the next goal.
+    The followed colour adapts slowly to lighting and glow changes.
     """
     from PIL import Image as PillowImage
 
@@ -736,15 +804,18 @@ def reflex_follow(
         raise ValueError("gain must be a number from 0.05 to 2.")
     if isinstance(tolerance, bool) or not isinstance(tolerance, int) or not 5 <= tolerance <= 120:
         raise ValueError("tolerance must be a whole number from 5 to 120.")
-    for name, value in (("track_vertical", track_vertical), ("stop_when_still", stop_when_still)):
+    for name, value in (("track_vertical", track_vertical), ("stop_when_still", stop_when_still),
+                        ("auto_gain", auto_gain)):
         if not isinstance(value, bool):
             raise ValueError(f"{name} must be true or false.")
     max_width = validate_view_max_width(view_max_width)
+    view_format = validate_view_format(view_format)
     started = time.perf_counter()
     with input_lock:
         title = require_target(expected_window)
         profile_name, profile = game_profile_for_window(title)
         backend = profile["keyboard_backend"]
+        check_profile_keys(held, profile_name, profile)
         hwnd, region = foreground_client_region()
         with open_capture() as capture:
             def grab() -> PillowImage.Image:
@@ -760,7 +831,7 @@ def reflex_follow(
             goal = game_reflex.ReflexGoal(
                 duration_ms=duration, mode=mode if has_target else "none", color=color,
                 tolerance=tolerance, gain=float(gain), track_vertical=track_vertical,
-                stop_when_still=stop_when_still)
+                stop_when_still=stop_when_still, auto_gain=auto_gain)
             sent = [0]
 
             def check() -> None:
@@ -804,7 +875,7 @@ def reflex_follow(
     if error is not None:
         metadata.update(stop_reason="error", error=str(error), input_outcome_unknown=True)
     return capture_result(expected_window, hwnd, metadata, started,
-                          failed=error is not None, max_width=max_width)
+                          failed=error is not None, max_width=max_width, view_format=view_format)
 
 
 @mcp.tool()
@@ -860,7 +931,8 @@ def zoom_view(
 
 @mcp.tool()
 def play_sequence(expected_window: str, steps: list[dict[str, Any]],
-                  view_max_width: int | None = None) -> CallToolResult:
+                  view_max_width: int | None = None,
+                  view_format: Literal["jpeg", "png", "webp"] | None = None) -> CallToolResult:
     """Run 1-3 already-planned actions without model pauses, then return one game image.
 
     Each step accepts play_step options except expected_window; keys defaults to [].
@@ -873,15 +945,18 @@ def play_sequence(expected_window: str, steps: list[dict[str, Any]],
     """
     prepared = validate_sequence_steps(steps)
     max_width = validate_view_max_width(view_max_width)
+    view_format = validate_view_format(view_format)
     started = time.perf_counter()
     with input_lock:
         title = require_target(expected_window)
-        profile_name, _ = game_profile_for_window(title)
-        if profile_name == "pointer_mode" and any(step["sprint"] for step in prepared):
-            raise ValueError("Use sprint=false for every Pointer Mode action; no input was sent.")
+        profile_name, profile = game_profile_for_window(title)
+        for step in prepared:
+            # Profile checks (sprint key, movement keys, hotbar size) for every step first.
+            resolve_step_for_profile(step, profile_name, profile)
         hwnd, _ = foreground_client_region()
         for step in prepared:
             preflight_targets(expected_window, step, hwnd)
+        before = grab_before_view(hwnd)
         results = []
         attempted_step = None
         try:
@@ -899,12 +974,14 @@ def play_sequence(expected_window: str, steps: list[dict[str, Any]],
                         "completed_steps": len(results), "attempted_step": attempted_step,
                         "input_outcome_unknown": True, "error": str(error),
                         "steps": results, "cleanup": cleanup}
-            return capture_result(expected_window, hwnd, metadata, started, failed=True, max_width=max_width)
+            return capture_result(expected_window, hwnd, metadata, started, failed=True, max_width=max_width,
+                                  before=before, view_format=view_format)
         metadata = {"window": title, "sequence_completed": True,
                     "completed_steps": len(results), "steps": results,
                     "profile": profile_name, "automatic_pathfinding": False,
                     "action_ms": round((time.perf_counter() - started) * 1000, 1)}
-        return capture_result(expected_window, hwnd, metadata, started, max_width=max_width)
+        return capture_result(expected_window, hwnd, metadata, started, max_width=max_width,
+                              before=before, view_format=view_format)
 
 
 @mcp.tool()
@@ -914,17 +991,69 @@ def hold_mouse_button(expected_window: str, button: str = "left", hold_ms: int =
     duration = validate_duration_ms(hold_ms)
     with input_lock:
         title = require_target(expected_window)
-
-        def press() -> None:
-            held_buttons.add(normalized)
+        pyautogui.failSafeCheck()
+        held_buttons.add(normalized)
+        try:
             pyautogui.mouseDown(button=normalized)
-
-        def release() -> None:
-            pyautogui.mouseUp(button=normalized)
-            held_buttons.discard(normalized)
-
-        bounded_hold(press, release, duration)
+            # Same 10 ms focus and emergency-stop checks as held keys: switching
+            # windows mid-hold releases the button instead of holding it elsewhere.
+            send_relative_mouse(expected_window, 0, 0, duration, wait_when_still=True)
+        finally:
+            release_button(normalized)
     return {"window": title, "button": normalized, "held_ms": duration, "released": True}
+
+
+def tap_chord(expected_window: str, keys: list[str], hold_ms: int) -> dict[str, Any]:
+    """Press keys in order, hold, release in reverse; every attempted key is released."""
+    keys = validate_chord(keys)
+    duration = validate_duration_ms(hold_ms)
+    with input_lock:
+        title = require_target(expected_window)
+        profile_name, profile = game_profile_for_window(title)
+        backend = profile["keyboard_backend"]
+        pyautogui.failSafeCheck()
+        attempted: list[str] = []
+        try:
+            for key in keys:
+                require_target_mid_action(expected_window)
+                attempted.append(key)
+                held_keys.add(key)
+                held_key_backends[key] = backend
+                send_keyboard_key(key, up=False, backend=backend)
+            send_relative_mouse(expected_window, 0, 0, duration, wait_when_still=True)
+        finally:
+            release_movement_keys(attempted)
+    return {"window": title, "keys": keys, "held_ms": duration, "released": True,
+            "profile": profile_name, "keyboard_backend": backend}
+
+
+@mcp.tool()
+def type_text(expected_window: str, text: str, interval_ms: int = 30) -> dict[str, Any]:
+    """Type text into a focused name, chat or search field in the game.
+
+    Printable characters only (up to 200); Enter and Tab are not typed, so tap
+    Enter separately when the text should be sent. Focus and the emergency stop
+    are checked before every character; typing stops at once if either fails.
+    Check the image afterwards: some games drop characters typed too quickly.
+    """
+    text = validate_text(text)
+    if isinstance(interval_ms, bool) or not isinstance(interval_ms, int) or not 10 <= interval_ms <= 500:
+        raise ValueError("interval_ms must be a whole number from 10 to 500.")
+    typed = 0
+    with input_lock:
+        title = require_target(expected_window)
+        pyautogui.failSafeCheck()
+        try:
+            for character in text:
+                require_target_mid_action(expected_window)
+                pyautogui.failSafeCheck()
+                pyautogui.write(character)
+                typed += 1
+                wait_for_game(expected_window, interval_ms)
+        except Exception as error:
+            raise RuntimeError(f"Typing stopped after {typed} of {len(text)} characters: {error}") from error
+    return {"window": title, "typed_characters": typed, "text_length": len(text),
+            "text_entry_verified": False}
 
 
 @mcp.tool()
@@ -988,6 +1117,7 @@ def gamepad_step(
     left_trigger: float = 0.0, right_trigger: float = 0.0,
     buttons: list[str] | None = None, duration_ms: int = 300, settle_ms: int = 0,
     view_max_width: int | None = None,
+    view_format: Literal["jpeg", "png", "webp"] | None = None,
 ) -> CallToolResult:
     """Hold a virtual controller state briefly, return to neutral, then return a game image.
 
@@ -1004,10 +1134,12 @@ def gamepad_step(
     if isinstance(settle_ms, bool) or not isinstance(settle_ms, int) or not 0 <= settle_ms <= 500:
         raise ValueError("Render wait must be an integer from 0 to 500 ms.")
     max_width = validate_view_max_width(view_max_width)
+    view_format = validate_view_format(view_format)
     started = time.perf_counter()
     with input_lock:
         title = require_target(expected_window)
         hwnd, _ = foreground_client_region()
+        before = grab_before_view(hwnd)
         try:
             game_input_gamepad.connect()
         except game_input_gamepad.GamepadUnavailable as error:
@@ -1038,7 +1170,8 @@ def gamepad_step(
     if error is not None:
         metadata.update(error=str(error), input_outcome_unknown=True)
     return capture_result(expected_window, hwnd, metadata, started,
-                          failed=error is not None, max_width=max_width)
+                          failed=error is not None, max_width=max_width,
+                          before=before, view_format=view_format)
 
 
 if __name__ == "__main__":

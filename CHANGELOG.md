@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- **Fixed: up/down reflex turns.** `reflex_follow` scaled vertical corrections
+  by the view's width instead of its height, so on a 16:9 view up/down turns
+  were about 1.8 times too strong and overshot. Each axis now uses its own size.
+- **Fixed: sprint ignored the game's controls.** `sprint: true` always held
+  Ctrl. It now holds the profile's `sprint_key` (Shift for the online and legacy
+  camera examples, Ctrl for Camera Mode, none for Pointer and Alternate Camera
+  Mode, Ctrl for unrecognised windows as before).
+- **Fixed: Q and E could not be held** in a profile that strafes with them.
+  Profiles now list their own `movement_keys`; Q with E is refused like W with S.
+- **Fixed: `hold_mouse_button` kept holding after a window switch.** It now
+  checks focus and the emergency stop every 10 ms, like held keys, and releases.
+- **Steadier reflex tracking.** The followed colour adapts to lighting and glow
+  (never more than twice `tolerance` from the picked colour), targets of 2
+  pixels on the reduced view count, and `auto_gain` (on by default) lowers or
+  raises `gain` during a goal. Reports add `final_gain`, `gain_changes` and
+  `final_target_color`.
+- **Fixed: colour-only changes looked still.** Change detection now compares
+  every colour channel, not only brightness.
+- **`view_change` on every action-and-view call:** `play_step`,
+  `play_sequence` and `gamepad_step` compare the view before and after and
+  report `changed_percent`, `changed_box` and `looks_unchanged`.
+- **Per-game profiles:** `input-settings.local.json` can list up to 32 games
+  with several window titles each, plus `sprint_key`, `movement_keys`,
+  `hotbar_keys` and binding descriptions. Edits apply without reconnecting.
+- **Key combinations, typing and double-click:** `tap_keys` (2 to 4 keys, such
+  as Shift+Tab or Ctrl+S) and `clicks: 2` on `play_step` and `play_sequence`,
+  and a new `type_text` tool for printable text.
+- `keys` is now optional on `play_step`.
+- **Image format:** `view_format` (`jpeg`, `png` or `webp`) on `play_step`,
+  `play_sequence`, `reflex_follow` and `gamepad_step`. The screen-capture handle
+  is kept open between calls instead of reopened each time.
+- **Tests on GitHub:** every push and pull request runs the tests on Windows and
+  Linux with Python 3.10 and 3.13, including the real X11 test on a virtual
+  display and a new real-input smoke test on Windows (`test_windows_real_input.py`,
+  opt-in locally with `GIB_REAL_INPUT=1`).
+- **Python 3.10 install fixed:** `Pillow==13.0.0` has no Python 3.10 build, so
+  installs on 3.10 failed. Requirements now use version ranges (`Pillow>=11,<14`,
+  `mss>=10.2,<11`, `vgamepad>=0.2.0,<0.3`).
+
 - **Helper renames:** changing `helper` in `learning-share.local.json` no
   longer stops sharing on that PC. Earlier shared records keep the old name,
   new ones use the new name, and a changed lesson is still refused.

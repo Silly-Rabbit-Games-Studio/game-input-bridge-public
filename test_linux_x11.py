@@ -87,8 +87,11 @@ DRIVER = textwrap.dedent("""
     target.set_input_focus(X.RevertToParent, X.CurrentTime); d.sync()
     import game_input_mcp as bridge
     report = {"title": bridge.inspect_active_window()["title"]}
-    for key in ("h", "i", "enter"):
+    for key in ("h", "i"):
         bridge.tap_key("Camera Mode", key, 30)
+    bridge.type_text("Camera Mode", "yo", interval_ms=20)
+    bridge.tap_chord("Camera Mode", ["shift", "a"], 30)
+    bridge.tap_key("Camera Mode", "enter", 30)
     before = root.query_pointer()
     report["move"] = bridge.move_mouse("Camera Mode", 37, -21, 40)["events_sent"]
     after = root.query_pointer()
@@ -96,6 +99,7 @@ DRIVER = textwrap.dedent("""
     shot = bridge.play_step("Camera Mode", [], settle_ms=0)
     report["shot"] = [shot.structuredContent["screenshot_available"],
                       shot.structuredContent.get("source_width")]
+    report["change_compared"] = shot.structuredContent.get("view_change", {}).get("compared")
     meta = shot.structuredContent
     zoom = bridge.zoom_view("Camera", 0, 0, 40, 20, meta["image_width"], meta["image_height"])
     report["zoom"] = [zoom.structuredContent["image_width"], zoom.structuredContent["capture_scope"]]
@@ -146,11 +150,13 @@ class LiveX11Tests(unittest.TestCase):
             self.assertGreater(report["shot"][1], 100)
             self.assertEqual(report["zoom"], [160, "zoomed_game_region"])  # 4x, sharp PNG
             self.assertEqual(report["wrong_window"], "refused")
+            self.assertTrue(report["change_compared"])
+            expected = "hiyoA\n"   # tap_key, type_text, then Shift+A as a key combination
             for _ in range(20):
-                if typed.exists() and typed.read_text() == "hi\n":
+                if typed.exists() and typed.read_text() == expected:
                     break
                 time.sleep(0.05)
-            self.assertEqual(typed.read_text(), "hi\n")
+            self.assertEqual(typed.read_text(), expected)
 
 
 if __name__ == "__main__":
