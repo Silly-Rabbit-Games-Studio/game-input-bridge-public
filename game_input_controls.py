@@ -380,9 +380,13 @@ def validate_sequence_steps(steps: list[dict]) -> list[dict]:
 
 def all_movement_keys() -> set[str]:
     """Every key some profile may hold; each game's own list is checked once its window is known."""
+    if SETTINGS_PATH.exists() or _settings_stamp is not None:
+        reload_settings_if_changed()   # a key added to the settings file is usable at once
     keys = set(MOVEMENT_KEYS)
     for profile in GAME_PROFILES.values():
         keys.update(profile.get("movement_keys") or ())
+        if profile.get("sprint_key"):
+            keys.add(profile["sprint_key"])   # held by sprint: true, listed or not
     return keys
 
 

@@ -200,6 +200,23 @@ class SettingsFileTests(unittest.TestCase):
         self.assertEqual(report["sprint_key"], "shift")
         self.assertFalse(report["controls_authorized"])
 
+    def test_a_sprint_key_outside_movement_keys_still_passes_validation(self):
+        module = self.load({"profiles": [dict(self.PROFILE, sprint_key="r",
+                                              movement_keys=["w", "a", "s", "d"])]})
+        name, profile = module.game_profile_for_window("My RPG")
+        step = module.resolve_step_for_profile(
+            module.validate_step_options({"keys": ["w"], "sprint": True}), name, profile)
+        self.assertEqual(module.validate_movement_keys(step["keys"]), ["w", "r"])
+
+    def test_a_newly_added_movement_key_is_accepted_without_another_call_first(self):
+        module = self.load({"profiles": [self.PROFILE]})
+        with self.assertRaises(ValueError):
+            module.validate_movement_keys(["i"])
+        self.path.write_text(json.dumps({"profiles": [
+            dict(self.PROFILE, movement_keys=["w", "a", "s", "d", "i"])]}), encoding="utf-8")
+        os.utime(self.path, ns=(2, 2))
+        self.assertEqual(module.validate_movement_keys(["i"]), ["i"])
+
     def test_edits_are_picked_up_without_restarting(self):
         module = self.load({"profiles": [self.PROFILE]})
         self.assertEqual(module.game_profile_for_window("Other Game")[0], "unverified")
