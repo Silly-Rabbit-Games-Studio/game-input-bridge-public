@@ -8,6 +8,13 @@ import ctypes
 import sys
 import types
 
+if sys.platform.startswith("linux") and "mouseinfo" not in sys.modules:
+    try:
+        import tkinter  # noqa: F401
+    except ImportError:
+        # Same guard as the bridge: pyautogui's MouseInfo exits without tkinter.
+        sys.modules["mouseinfo"] = None
+
 if "pyautogui" not in sys.modules:
     try:
         import pyautogui  # noqa: F401

@@ -1,6 +1,15 @@
 {
-  "window_title": "Your Foreground Window",
-  "input_style": "pointer",
-  "keyboard_backend": "sendinput_scancode",
-  "relative_mouse_mode": "no_coalesce"
+  "profiles": [
+    {
+      "name": "my_rpg",
+      "window_titles": ["Your Game Window", "Your Game Window Special Edition"],
+      "input_style": "camera",
+      "keyboard_backend": "sendinput_scancode",
+      "relative_mouse_mode": "no_coalesce",
+      "sprint_key": "shift",
+      "movement_keys": ["w", "a", "s", "d", "space", "shift", "ctrl"],
+      "hotbar_keys": ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      "bindings": {"interact": "E", "jump": "Space", "menu": "Escape"}
+    }
+  ]
 }

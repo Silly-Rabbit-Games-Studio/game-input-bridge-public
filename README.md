@@ -13,9 +13,17 @@ neutral examples and optional sharing turned off.
 
 ## What you can try
 
-- **Short, controlled actions:** key taps, movement chords, relative camera input,
-  aimed clicks, click-and-drag and scroll-wheel clicks, with holds limited to two
-  seconds.
+- **Short, controlled actions:** key taps, key combinations such as Shift+Tab,
+  movement chords, relative camera input, aimed clicks and double-clicks,
+  click-and-drag and scroll-wheel clicks, with holds limited to two seconds.
+- **Typing:** `type_text` types up to 200 printable characters into a focused
+  name, chat or search field, checking focus before every character.
+- **Did anything change?** Every action-and-view call reports `view_change`:
+  the share of the view that changed and the box around it, so an assistant
+  can tell at once when an action had no visible effect.
+- **Per-game profiles:** a settings file lists each game's window titles,
+  sprint key, movement keys and hotbar keys, and the bridge uses them. Edits
+  apply on the next action, without reconnecting.
 - **Controls before input:** inspect the selected keyboard method, binding hints
   and safety limits without sending a test key or moving the pointer.
 - **Action-and-view calls:** perform one action or up to three planned steps and
@@ -27,7 +35,8 @@ neutral examples and optional sharing turned off.
   pointer, hold movement keys, and stop when the view goes still. See
   [reflex mode](docs/reflex-mode.md).
 - **Smaller images:** `view_max_width` (320 to 1280) returns smaller images,
-  which an assistant reads faster.
+  which an assistant reads faster. `view_format` picks `jpeg` (smallest, the
+  default), or `png` or `webp`, which keep small text and menus sharper.
 - **Optional controller:** `gamepad_step` drives a virtual Xbox 360 controller
   for games where sticks work better than keys and mouse. See
   [Optional controller](#optional-controller).
@@ -141,29 +150,46 @@ and authorization explicitly false. It does not prove that a world is loaded or
 that the controls work. Follow the [movement calibration guide](docs/movement-calibration.md)
 to measure short walking, jumping and camera actions separately before longer travel.
 
-Physical scan-code keyboard input is the default for an unrecognized title.
-If you need to select a keyboard method or pointer-style interaction, copy
+Physical scan-code keyboard input is the default for an unrecognized title,
+with Ctrl as its sprint key, W, A, S, D, Space, Shift and Ctrl as movement
+keys, and 1 to 9 as hotbar slots. To describe your own games, copy
 [examples/input-settings.example.json](examples/input-settings.example.json) to
-`input-settings.local.json` beside the server and enter your own window title:
+`input-settings.local.json` beside the server and list one profile per game:
 
 ```json
 {
-  "window_title": "Your Foreground Window",
-  "input_style": "pointer",
-  "keyboard_backend": "sendinput_scancode",
-  "relative_mouse_mode": "no_coalesce"
+  "profiles": [
+    {
+      "name": "my_rpg",
+      "window_titles": ["My RPG", "My RPG Special Edition"],
+      "input_style": "camera",
+      "keyboard_backend": "sendinput_scancode",
+      "relative_mouse_mode": "no_coalesce",
+      "sprint_key": "shift",
+      "movement_keys": ["w", "a", "s", "d", "q", "e", "space", "shift", "ctrl"],
+      "hotbar_keys": ["1", "2", "3", "4", "5", "6", "7", "8"],
+      "bindings": {"interact": "E", "map": "M", "inventory": "Tab"}
+    }
+  ]
 }
 ```
 
-`input_style` accepts `pointer` or `camera`. The alternative keyboard method is
-`pyautogui_virtual_key`. Reconnect after changing this local file. Your bindings
-still determine the result, so verify a short action before longer sequences.
+The first profile with a window title contained in the game's title is used.
+`sprint_key` is what `sprint: true` holds (use `null` for none), `movement_keys`
+are the keys that may be held while moving, `hotbar_keys` are pressed for
+`slot` 1, 2, 3 and so on, and `bindings` are descriptions the assistant reads in
+`control_settings`. Only `input_style` (`camera` or `pointer`) and the two
+delivery settings below change how input is sent. Edits apply on the next
+action; an invalid edit is refused and stops input until it is fixed. The
+older single-game form with `window_title` and `input_style` still works. Your
+in-game bindings still decide the result, so verify a short action before
+longer sequences.
 
 `relative_mouse_mode` accepts `no_coalesce` (the existing default) or `plain`.
 Both send bounded signed relative mouse events. Some applications with a captured
 camera respond to plain events but ignore the default event-delivery flag. If
 camera look fails, compare these modes one at a time during an authorized local
-test, reconnecting after each settings change. The selected mode appears in
+test, changing the settings file between tries. The selected mode appears in
 `control_settings`; it does not establish that the camera moved.
 
 For an interaction that requires holding a key while looking, `control_character`
