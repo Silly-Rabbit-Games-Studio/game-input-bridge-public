@@ -315,3 +315,8 @@ private screenshots and account details out of public reports.
 
 This preview is intended for evaluation and feedback. Updates are planned weekly;
 follow the repository for published changes.
+
+## License
+
+Game Input Bridge is licensed under the GNU Affero General Public License,
+version 3 only. See [COPYRIGHT.md](COPYRIGHT.md) and [LICENSE](LICENSE).
