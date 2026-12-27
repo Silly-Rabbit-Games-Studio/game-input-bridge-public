@@ -128,12 +128,14 @@ class ReflexGoal:
     track_vertical: bool = True
     stop_when_still: bool = False
     auto_gain: bool = False         # adjust gain during the goal from overshoot or lag
+    checkpoints: tuple = ()
 
 
 @dataclass
 class ReflexReport:
     stop_reason: str = "time"
     frames: int = 0
+    reached: int = 0
     seen: int = 0
     elapsed_s: float = 0.0
     active_s: float = 0.0
@@ -155,7 +157,7 @@ class ReflexReport:
         return None
 
     def as_dict(self) -> dict:
-        return {"stop_reason": self.stop_reason, "frames": self.frames,
+        return {"stop_reason": self.stop_reason, "checkpoints_reached": self.reached, "frames": self.frames,
                 "reaction_hz": round((self.frames - 1) / self.active_s, 1) if self.active_s else 0.0,
                 "target_seen": round(self.seen / self.frames, 3) if self.frames else 0.0,
                 "final_offset": self.final_offset, "camera_total": list(self.camera_total),
@@ -174,6 +176,8 @@ def run_reflex(goal: ReflexGoal, *, grab: Callable[[], Image.Image], check: Call
     started = now()
     deadline = started + goal.duration_ms / 1000
     frame_time = 1 / MAX_REFLEX_HZ
+    color = goal.color
+    stable = 0
     last_seen = started
     history = deque()   # (time, reduced frame) covering the last STILL_AFTER_S
     first_frame = last_frame = None
@@ -197,6 +201,19 @@ def run_reflex(goal: ReflexGoal, *, grab: Callable[[], Image.Image], check: Call
         report.frames += 1
         if goal.color is not None:
             offset, _ = find_color(small, reference, goal.tolerance)
+            if goal.checkpoints:
+                centered = offset is not None and abs(offset[0]) <= .06 and (not goal.track_vertical or abs(offset[1]) <= .06)
+                stable = stable+1 if centered else 0
+                if stable == 2:
+                    report.reached += 1
+                    if report.reached > len(goal.checkpoints):
+                        report.stop_reason = "checkpoints_complete"
+                        break
+                    color = goal.checkpoints[report.reached-1]
+                    reference = color
+                    stable = 0
+                    last_seen = frame_started
+                    offset = None
             if offset is None:
                 if frame_started - last_seen >= LOST_AFTER_S:
                     report.stop_reason = "target_lost"
@@ -213,7 +230,7 @@ def run_reflex(goal: ReflexGoal, *, grab: Callable[[], Image.Image], check: Call
                 report.final_offset = [round(offset[0], 3), round(offset[1], 3)]
                 matched = matched_color(small, reference, goal.tolerance)
                 if matched is not None:
-                    reference = follow_color(reference, matched, goal.color, goal.tolerance)
+                    reference = follow_color(reference, matched, color, goal.tolerance)
                 if goal.auto_gain and goal.mode == "camera":
                     # Damped self-tuning: back off after overshoot, push when sluggish.
                     if crossings_since_change >= 2:

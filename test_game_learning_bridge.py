@@ -87,7 +87,7 @@ class LearningBridgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bridge.validate_duration_ms(2001)
             self.assertEqual(second["limits"], {"max_hold_ms": 2000,
-                "max_mouse_delta": 600, "max_sequence_steps": 3, "max_sequence_ms": 8000})
+                "max_mouse_delta": 600, "max_sequence_steps": 8, "max_sequence_ms": 8000})
 
     def record(self, **changes):
         data = dict(game="Pointer Mode", title="Coop routine", category="routine",

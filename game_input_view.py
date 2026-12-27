@@ -37,7 +37,7 @@ MIN_VIEW_WIDTH = 320
 
 
 VIEW_FORMATS = ("jpeg", "png", "webp")
-JPEG_QUALITY = 78
+JPEG_QUALITY = 70
 WEBP_QUALITY = 85
 _captures = threading.local()
 
@@ -92,7 +92,7 @@ def validate_view_format(value) -> str:
 def validate_view_max_width(value) -> int:
     """Smaller images are quicker for an assistant to read; zoom_view restores detail."""
     if value is None:
-        return MAX_VIEW_WIDTH
+        return 480
     if isinstance(value, bool) or not isinstance(value, int) or not MIN_VIEW_WIDTH <= value <= MAX_VIEW_WIDTH:
         raise ValueError(f"view_max_width must be a whole number from {MIN_VIEW_WIDTH} to {MAX_VIEW_WIDTH}.")
     return value
@@ -100,7 +100,7 @@ def validate_view_max_width(value) -> int:
 
 def capture_game_view(expected_hwnd: int, require_focus, crop: dict | None = None,
                       max_width: int = MAX_VIEW_WIDTH, image_format: str = "jpeg",
-                      on_frame=None) -> tuple[Image, dict]:
+                      on_frame=None, omit=None) -> tuple[Image | None, dict]:
     """Capture the foreground game, or with crop (client pixels) an enlarged part of it.
 
     on_frame, if given, receives the full-size captured frame before it is shrunk
@@ -146,6 +146,10 @@ def capture_game_view(expected_hwnd: int, require_focus, crop: dict | None = Non
     if frame.width > max_width:
         frame = frame.resize((max_width, max(2, round(frame.height * max_width / frame.width))))
     image_format = validate_view_format(image_format)
+    if omit and omit(frame, region):
+        return None, dict(source_width=region["width"], source_height=region["height"],
+                          image_width=frame.width, image_height=frame.height,
+                          image_bytes=0, image_format=image_format, capture_scope="foreground_game_client")
     output = io.BytesIO()
     if image_format == "png":
         frame.save(output, format="PNG", compress_level=3)

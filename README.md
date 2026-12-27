@@ -26,8 +26,8 @@ neutral examples and optional sharing turned off.
   apply on the next action, without reconnecting.
 - **Controls before input:** inspect the selected keyboard method, binding hints
   and safety limits without sending a test key or moving the pointer.
-- **Action-and-view calls:** perform one action or up to three planned steps and
-  receive a fresh image for inspection.
+- **Action-and-view calls:** perform one action or up to eight planned steps and
+  receive a preview or a change report.
 - **Zoom:** `zoom_view` returns a sharp, enlarged image of part of the latest
   view for small text, icons or grid cells. It sends no input.
 - **Reflex mode:** `reflex_follow` reacts up to 60 times a second for one goal
@@ -320,3 +320,30 @@ follow the repository for published changes.
 
 Game Input Bridge is licensed under the GNU Affero General Public License,
 version 3 only. See [COPYRIGHT.md](COPYRIGHT.md) and [LICENSE](LICENSE).
+
+## Budgeted game previews
+
+Play calls default to 480 px wide JPEG at quality 70. In Auto mode the bridge
+can skip four near-identical previews in a row for up to two seconds when
+under 1% of pixels differ from the last delivered view. Check image_skipped
+and preview_changed_percent. Use image_mode="always" for precise aiming,
+or request a PNG or WebP. Use zoom_view for small text.
+
+play_sequence accepts up to eight steps within the same eight-second budget.
+Above three steps, a scene change of at least 75% or less than 1% change after
+input stops the remaining actions. Set stop_on_change (percentage) or
+stop_if_still for shorter sequences. Inspect stop_reason and completed_steps.
+Pixel changes cannot prove movement or reliably identify obstacles.
+The JavaScript client accepts these options as the third argument to sequence.
+
+reflex_follow in camera mode accepts up to seven additional RGB checkpoints
+such as [[240, 80, 40]]. Two centred frames advance each target within the
+original two-second time limit. Alignment does not prove arrival.
+
+After 12 preview calls the server suggests a checkpoint. To opt in with an
+initialized MCP session, use async with Bridge(session, drive=True) as bridge
+from fast_game_client.py. Call bridge.journal(game, objective, location, bugs)
+with current observations before stepping. This writes an uncertain lesson
+under the configured learning and sharing settings when the game matches.
+Use await bridge.resume_notes(game) to read cached notes. Check the current
+screen and permission before driving again.

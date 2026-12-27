@@ -372,6 +372,8 @@ def record_game_lesson(
     record = store.record(learning_game(game), title=title, category=category,
         status=status, source=source, attempted=attempted, expected=expected,
         before=before, observed=observed, evidence=evidence, context=context)
+    global checkpoint_at
+    checkpoint_at = turn_count
     return dict(LEARNING_POLICY, record=record, sharing=sharing_status(store))
 
 
@@ -676,10 +678,47 @@ def describe_change(before, after_frame) -> dict:
                 note="Pixels changed; this does not say why. Animated scenes always change a little.")
 
 
+class PreviewGate:
+    """Compare against the last *delivered* frame. Keep at most one small preview."""
+    def __init__(self):
+        self.key = self.ref = None
+        self.skips = 0
+        self.sent = 0
+
+    def compare(self, key, frame, metadata, auto, now):
+        from PIL import ImageChops, Image as PILImage
+        if auto and self.key == key and self.ref is not None and self.ref.size == frame.size:
+            r,g,b = ImageChops.difference(self.ref, frame).split()
+            mask = ImageChops.lighter(ImageChops.lighter(r,g),b).point([0]*13+[255]*243)
+            pct = mask.histogram()[255]*100/(frame.width*frame.height)
+            metadata.update(preview_changed_percent=round(pct,4), diff_box=mask.getbbox())
+            # Keep small, concentrated changes like chat, hearts and popups.
+            if (pct < 1 and self.skips < 4 and now-self.sent < 2
+                    and mask.resize((max(1,frame.width//12),max(1,frame.height//12)), PILImage.Resampling.BOX).getextrema()[1] < 32):
+                self.skips += 1
+                metadata["image_skipped"] = "little visual change; movement unverified"
+                return True
+        self.key, self.ref, self.skips, self.sent = key, frame, 0, now
+        return False
+
+
+preview_gate = PreviewGate()
+turn_count = 0
+checkpoint_at = 0
+
+
 def capture_result(expected_window: str, hwnd: int, metadata: dict, started: float,
                    *, failed: bool = False, max_width: int | None = None,
-                   before=None, view_format: str | None = None) -> CallToolResult:
-    global last_view
+                   before=None, view_format: str | None = None, image_mode="always") -> CallToolResult:
+    global last_view, turn_count
+    turn_count += 1
+    metadata["turn_count"] = turn_count
+    if turn_count - checkpoint_at >= 12:
+        metadata["checkpoint_due"] = "Record objective, location and observed results."
+    def omit(picture, rect):
+        key = (hwnd, expected_window, tuple(sorted(rect.items())), view_format)
+        return preview_gate.compare(key, picture, metadata, image_mode == "auto" and not failed,
+                                    time.monotonic())
     capture_started = time.perf_counter()
     change: dict = {}
 
@@ -693,7 +732,7 @@ def capture_result(expected_window: str, hwnd: int, metadata: dict, started: flo
         frame, view = capture_game_view(hwnd, lambda: require_target(expected_window),
                                         max_width=validate_view_max_width(max_width),
                                         image_format=validate_view_format(view_format),
-                                        on_frame=compare)
+                                        on_frame=compare, omit=omit)
         current_hwnd, region = foreground_client_region()
         if current_hwnd != hwnd or region["width"] != view["source_width"] or region["height"] != view["source_height"]:
             raise ValueError("The game window changed after capture.")
@@ -701,6 +740,7 @@ def capture_result(expected_window: str, hwnd: int, metadata: dict, started: flo
                      "image_width": view["image_width"], "image_height": view["image_height"]}
     except Exception as error:
         last_view = None
+        preview_gate.ref = None
         metadata.update(screenshot_available=False, screenshot_error=str(error),
                         elapsed_ms=round((time.perf_counter() - started) * 1000, 1))
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(metadata))],
@@ -712,10 +752,10 @@ def capture_result(expected_window: str, hwnd: int, metadata: dict, started: flo
         change["box_format"] = "left, top, right, bottom in this image's pixels"
     if change:
         metadata["view_change"] = change
-    metadata.update(screenshot_available=True,
+    metadata.update(screenshot_available=frame is not None,
                     capture_and_encode_ms=round((time.perf_counter() - capture_started) * 1000, 1),
                     elapsed_ms=round((time.perf_counter() - started) * 1000, 1), **view)
-    return CallToolResult(content=[TextContent(type="text", text=json.dumps(metadata)), frame.to_image_content()],
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(metadata))] + ([frame.to_image_content()] if frame is not None else []),
                           structuredContent=metadata, isError=failed)
 
 
@@ -731,8 +771,9 @@ def play_step(
     scroll: int | None = None, drag_to_x: int | None = None, drag_to_y: int | None = None,
     drag_ms: int = 300, view_max_width: int | None = None,
     view_format: Literal["jpeg", "png", "webp"] | None = None,
+    image_mode: Literal["auto", "always"] = "auto",
 ) -> CallToolResult:
-    """Perform a short game action and return a fresh game image.
+    """Perform a short game action. Auto may omit near-identical JPEG previews.
 
     keys (optional) holds movement keys. Optional tap sends one game key;
     tap_keys presses a combination such as ["shift", "tab"] (held in order,
@@ -749,6 +790,7 @@ def play_step(
     """
     options = dict(locals())
     options.pop("expected_window")
+    options.pop("image_mode")
     max_width = validate_view_max_width(options.pop("view_max_width"))
     view_format = validate_view_format(options.pop("view_format"))
     step = validate_step_options(options)
@@ -759,7 +801,7 @@ def play_step(
         before = grab_before_view(hwnd)
         metadata = execute_step(expected_window, step, hwnd)
         return capture_result(expected_window, hwnd, metadata, started, max_width=max_width,
-                              before=before, view_format=view_format)
+                              before=before, view_format=view_format, image_mode=image_mode if view_format=="jpeg" else "always")
 
 
 @mcp.tool()
@@ -771,6 +813,7 @@ def reflex_follow(
     gain: float = 0.3, tolerance: int = 40, track_vertical: bool = True,
     stop_when_still: bool = False, auto_gain: bool = True, view_max_width: int | None = None,
     view_format: Literal["jpeg", "png", "webp"] | None = None,
+    checkpoints: list[list[int]] | None = None,
 ) -> CallToolResult:
     """React every frame (up to 60/s) for one short goal, then return a fresh image.
 
@@ -798,6 +841,10 @@ def reflex_follow(
         raise ValueError("A target needs integer target_x, target_y, view_width and view_height.")
     if has_target and not (0 <= target_x < view_width and 0 <= target_y < view_height):
         raise ValueError("The target must be inside the latest game image.")
+    if checkpoints and (not has_target or mode != "camera" or len(checkpoints) > 7 or
+                        any(len(rgb) != 3 or any(type(v) is not int or not 0 <= v <= 255 for v in rgb)
+                            for rgb in checkpoints)):
+        raise ValueError("Use a camera target and up to seven RGB checkpoints.")
     if not has_target and not held:
         raise ValueError("Give a target to follow, movement keys, or both.")
     if isinstance(gain, bool) or not isinstance(gain, (int, float)) or not 0.05 <= gain <= 2.0:
@@ -831,7 +878,7 @@ def reflex_follow(
             goal = game_reflex.ReflexGoal(
                 duration_ms=duration, mode=mode if has_target else "none", color=color,
                 tolerance=tolerance, gain=float(gain), track_vertical=track_vertical,
-                stop_when_still=stop_when_still, auto_gain=auto_gain)
+                stop_when_still=stop_when_still, auto_gain=auto_gain, checkpoints=tuple(map(tuple, checkpoints or [])))
             sent = [0]
 
             def check() -> None:
@@ -932,8 +979,10 @@ def zoom_view(
 @mcp.tool()
 def play_sequence(expected_window: str, steps: list[dict[str, Any]],
                   view_max_width: int | None = None,
-                  view_format: Literal["jpeg", "png", "webp"] | None = None) -> CallToolResult:
-    """Run 1-3 already-planned actions without model pauses, then return one game image.
+                  view_format: Literal["jpeg", "png", "webp"] | None = None,
+                  image_mode: Literal["auto", "always"] = "auto",
+                  stop_on_change: float | None = None, stop_if_still: bool = False) -> CallToolResult:
+    """Run 1-8 already-planned actions without model pauses, then return a preview or change report.
 
     Each step accepts play_step options except expected_window; keys defaults to [].
     All steps validate before input. Each movement is limited to 2 seconds; total
@@ -944,6 +993,11 @@ def play_sequence(expected_window: str, steps: list[dict[str, Any]],
     On failure, later steps are skipped; never replay the sequence blindly.
     """
     prepared = validate_sequence_steps(steps)
+    if stop_on_change is not None and (type(stop_on_change) not in (int, float) or not 0 < stop_on_change <= 100):
+        raise ValueError("stop_on_change must be a percentage above zero through 100.")
+    if len(prepared) > 3 and stop_on_change is None:
+        stop_on_change = 75
+    guarded = stop_on_change is not None or stop_if_still
     max_width = validate_view_max_width(view_max_width)
     view_format = validate_view_format(view_format)
     started = time.perf_counter()
@@ -953,18 +1007,41 @@ def play_sequence(expected_window: str, steps: list[dict[str, Any]],
         for step in prepared:
             # Profile checks (sprint key, movement keys, hotbar size) for every step first.
             resolve_step_for_profile(step, profile_name, profile)
-        hwnd, _ = foreground_client_region()
+        bounds = foreground_client_region()
+        hwnd = bounds[0]
         for step in prepared:
             preflight_targets(expected_window, step, hwnd)
         before = grab_before_view(hwnd)
+        previous = before
+        reason = None
+        if guarded and (before is None or bounds[0] != hwnd):
+            raise ValueError("Cannot check the scene before input.")
         results = []
         attempted_step = None
         try:
             for index, step in enumerate(prepared):
                 if (time.perf_counter() - started) * 1000 >= MAX_SEQUENCE_MS:
                     raise TimeoutError("Sequence time budget expired; remaining steps were skipped.")
+                if guarded and foreground_client_region() != bounds:
+                    raise ValueError("Game window changed.")
                 attempted_step = index
                 results.append(execute_step(expected_window, step, hwnd))
+                if guarded and index + 1 < len(prepared):
+                    require_target(expected_window)
+                    current = grab_before_view(hwnd)
+                    if current is None or current.size != previous.size or foreground_client_region() != bounds:
+                        raise ValueError("Cannot verify scene after step.")
+                    pct = game_reflex.view_change(previous, current)["changed_percent"]
+                    results[-1]["changed_percent"] = pct
+                    previous = current
+                    acted = any(step[k] for k in ("keys", "dx", "dy", "tap", "tap_keys", "button", "scroll"))
+                    acted = acted or step["slot"] is not None or step["pointer_x"] is not None
+                    if pct < 1 and (stop_if_still or (len(prepared) > 3 and acted)):
+                        reason = "possible_stall"
+                    elif stop_on_change is not None and pct >= stop_on_change:
+                        reason = "scene_change"
+                    if reason:
+                        break
         except Exception as error:
             try:
                 cleanup = release_all_inputs()
@@ -976,12 +1053,12 @@ def play_sequence(expected_window: str, steps: list[dict[str, Any]],
                         "steps": results, "cleanup": cleanup}
             return capture_result(expected_window, hwnd, metadata, started, failed=True, max_width=max_width,
                                   before=before, view_format=view_format)
-        metadata = {"window": title, "sequence_completed": True,
+        metadata = {"window": title, "sequence_completed": reason is None, "stop_reason": reason,
                     "completed_steps": len(results), "steps": results,
                     "profile": profile_name, "automatic_pathfinding": False,
                     "action_ms": round((time.perf_counter() - started) * 1000, 1)}
         return capture_result(expected_window, hwnd, metadata, started, max_width=max_width,
-                              before=before, view_format=view_format)
+                              before=before, view_format=view_format, image_mode=image_mode if reason is None and view_format=="jpeg" else "always")
 
 
 @mcp.tool()

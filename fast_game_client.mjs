@@ -89,8 +89,8 @@ export async function connectGameBridge({
     step:(expectedWindow, args = {}) => request('tools/call', {
       name:'play_step', arguments:{keys:[], ...args, expected_window:expectedWindow},
     }),
-    sequence:(expectedWindow, steps) => request('tools/call', {
-      name:'play_sequence', arguments:{expected_window:expectedWindow, steps},
+    sequence:(expectedWindow, steps, options = {}) => request('tools/call', {
+      name:'play_sequence', arguments:{...options, expected_window:expectedWindow, steps},
     }),
     async close({releaseInputs = true} = {}) {
       try {
