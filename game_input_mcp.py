@@ -67,6 +67,9 @@ pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0
 
 mcp = FastMCP("Game Input Bridge", instructions=(
+    "Before entering or crossing an area check for an in-game map and its coverage. "
+    "When Learning Mode is approved use inspect_area_map then report_area_map for each area. "
+    "If missing or empty, use visible landmarks and short steps. Never guess a map key. "
     "Learning System: read get_game_learning before an authorized game session. "
     "inspect_active_window automatically recalls known-game learning. "
     "After observing a demonstration or verifying an authorized action's outcome, "
@@ -759,7 +762,107 @@ def capture_result(expected_window: str, hwnd: int, metadata: dict, started: flo
                           structuredContent=metadata, isError=failed)
 
 
+from game_learning_mode import LearningMode
+
+lessons = LearningMode(Path(__file__).resolve().parent / "learning_data" / "sessions")
+
+
+def lesson_capture(window):
+    import base64
+    title, hwnd = window
+
+    def check():
+        if require_target(title) != title or foreground_client_region()[0] != hwnd:
+            raise ValueError("Learning needs the same foreground game.")
+
+    check()
+    image, _ = capture_game_view(hwnd, check, max_width=480)
+    check()
+    return base64.b64decode(image.to_image_content().data)
+
+
 @mcp.tool()
+def learning_mode(action: Literal["start", "status", "stop"] = "status",
+                  expected_window: str = "", game: str = "", objective: str = "",
+                  limit: int = 20) -> dict[str, Any]:
+    """Explicit opt-in only. Record local masked play_step/sequence pairs for up to ten minutes.
+    Use the full approved game title. Close chat, overlays and sensitive menus first.
+    Status and stop never capture. Check status after input. Never replay automatically.
+    """
+    with input_lock:
+        if action == "start":
+            hwnd, _ = foreground_client_region()
+            if require_target(expected_window) != expected_window:
+                raise ValueError("Supply the exact foreground game title.")
+            lessons.start(game, objective, (expected_window, hwnd), limit)
+        elif action == "stop":
+            lessons.stop("stopped")
+        elif action != "status":
+            raise ValueError("Unknown learning action.")
+        return lessons.status()
+
+
+@mcp.tool()
+def review_pair(session_id: str, index: int, outcome: Literal["success", "failure", "unknown"],
+                correction: str = "", area: str = "", origin: str = "", destination: str = "",
+                degrees: float | None = None) -> dict[str, Any]:
+    """Label a pair from the current or most recently stopped session after checking evidence. Only supply degrees for measured horizontal turns."""
+    with input_lock:
+        return lessons.review(session_id, index, outcome, correction, area, origin, destination, degrees)
+
+
+@mcp.tool()
+def inspect_area_map(expected_window: str, area: str) -> CallToolResult:
+    """Before entering or crossing an area inspect the game HUD, map menu or inventory.
+    With Learning Mode active, request a fresh view, then report what you see via
+    report_area_map. Use only confirmed controls. Never consume a map just to check it.
+    """
+    with input_lock:
+        if not lessons.enabled() or lessons.session[0][0] != expected_window:
+            raise ValueError("Start Learning Mode for the exact game first.")
+        if not area.strip() or len(area) > 80:
+            raise ValueError("Provide a short world and area name.")
+        lessons.area_check = None
+        title, hwnd = lessons.session[0]
+        if require_target(title) != title or foreground_client_region()[0] != hwnd:
+            lessons.stop("map focus changed")
+            raise ValueError("Game focus changed.")
+        result = capture_result(title, hwnd, {"map_status": "unchecked", "area": area},
+                                time.perf_counter(), max_width=960)
+        if result.isError or active_window_title() != title:
+            lessons.stop("map capture failed")
+            raise ValueError("Map inspection failed.")
+        lessons.inspect(area)
+        return result
+
+
+@mcp.tool()
+def report_area_map(area: str, state: Literal["visible", "empty", "unavailable", "partial", "unchecked"],
+                    evidence: str) -> dict[str, Any]:
+    """Report observed coverage for this area, including any gaps on the way there."""
+    with input_lock:
+        return lessons.report(area, state, evidence)
+
+
+@mcp.tool()
+def recall_routes(game: str, area: str, origin: str = "") -> dict[str, Any]:
+    """Look up local, reviewed map observations. Check the current scene before navigating."""
+    if not game.strip() or not area.strip():
+        raise ValueError("Specify the game and world/area.")
+    with input_lock:
+        return {"observations": lessons.routes(game, area, origin), "automatic_replay": False}
+
+
+@mcp.tool()
+def demonstration(action: Literal["begin", "walk", "turn", "mine", "store", "jump", "interact"]) -> dict[str, Any]:
+    """With explicit consent take one before frame, then one after a human action. No key logging."""
+    with input_lock:
+        return lessons.demonstrate(action, lesson_capture)
+
+
+
+@mcp.tool()
+@lessons.observe(input_lock, lesson_capture)
 def play_step(
     expected_window: str, keys: list[str] | None = None, dx: int = 0, dy: int = 0,
     duration_ms: int = 160, sprint: bool = False,
@@ -977,6 +1080,7 @@ def zoom_view(
 
 
 @mcp.tool()
+@lessons.observe(input_lock, lesson_capture)
 def play_sequence(expected_window: str, steps: list[dict[str, Any]],
                   view_max_width: int | None = None,
                   view_format: Literal["jpeg", "png", "webp"] | None = None,
