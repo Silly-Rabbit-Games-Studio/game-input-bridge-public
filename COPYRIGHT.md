@@ -1,6 +1,6 @@
 # Game Input Bridge
 
-Copyright (C) 2026 Silly Rabbit Studios
+Copyright (C) 2026 Sarah Unknown (Silly Rabbit Studios)
 
 The original software in this project is licensed under the GNU Affero General Public License, version 3 only (AGPL-3.0-only). You may use, modify, and redistribute the covered software under the terms of the [full license](LICENSE).
 
