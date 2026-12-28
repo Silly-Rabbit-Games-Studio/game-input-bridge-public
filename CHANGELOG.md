@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [MoonWeaver AI Link](docs/link-alerts.md) adds opt-in local inbox counts, bounded waits, per-message acknowledgments and configurable team names. Requires an authorized host to transport messages.
+
 - **Fixed: up/down reflex turns.** `reflex_follow` scaled vertical corrections
   by the view's width instead of its height, so on a 16:9 view up/down turns
   were about 1.8 times too strong and overshot. Each axis now uses its own size.

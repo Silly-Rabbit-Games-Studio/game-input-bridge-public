@@ -30,7 +30,8 @@ class Bridge:
     async def call(self, name, **arguments):
         if self._failed:
             raise RuntimeError("Previous request failed. Close and observe again before acting.")
-        if name != "inspect_active_window":
+        if name not in ("inspect_active_window", "moonweaver_send", "moonweaver_receive", "moonweaver_history",
+                        "moonweaver_wait", "moonweaver_unread", "moonweaver_ack"):
             if not self._drive:
                 raise PermissionError("This connection only supports status and tool discovery.")
             self._release_needed = True
